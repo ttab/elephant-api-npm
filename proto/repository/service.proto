@@ -56,6 +56,10 @@ service Documents {
   rpc GetStatusOverview(GetStatusOverviewRequest) returns (GetStatusOverviewResponse);
   // GetPermissions returns the permissions you have for the document.
   rpc GetPermissions(GetPermissionsRequest) returns (GetPermissionsResponse);
+  // BulkCheckPermissions returns the documents among the requested ones
+  // that you hold a permission on. It answers for your own subject and
+  // units, never for a named grantee, and is limited to 200 documents.
+  rpc BulkCheckPermissions(BulkCheckPermissionsRequest) returns (BulkCheckPermissionsResponse);
   // Lock attempts to acquire a write lock on a document. Fails with
   // FailedPrecondition when the document is already locked; the
   // failure carries error metadata keys "lock_holder_sub",
@@ -76,6 +80,10 @@ service Documents {
   // BulkGetDeliverableInfo returns deliverable information for multiple
   // documents in a single request.
   rpc BulkGetDeliverableInfo(BulkGetDeliverableInfoRequest) returns (BulkGetDeliverableInfoResponse);
+  // BulkGetAssignmentInfo returns the planning item, and its event, that
+  // each of the requested assignments currently belongs to, and the
+  // assignment's deliverables. It is limited to 200 assignments.
+  rpc BulkGetAssignmentInfo(BulkGetAssignmentInfoRequest) returns (BulkGetAssignmentInfoResponse);
   // CreateUpload is used to start the process of uploading objects that then
   // can be attached to a document.
   rpc CreateUpload(CreateUploadRequest) returns (CreateUploadResponse);
@@ -85,6 +93,12 @@ service Documents {
   rpc GetMatching(GetMatchingRequest) returns (GetMatchingResponse);
   // GetSocketToken returns a token that can be used to open socket connections.
   rpc GetSocketToken(GetSocketTokenRequest) returns (GetSocketTokenResponse);
+  // ListDocuments pages through the documents of a type, optionally narrowed
+  // to the documents with a published status head or at a workflow
+  // checkpoint. It is meant for building derived state from a whole set of
+  // documents: read the eventlog head, page through the listing until the
+  // cursor is exhausted, then tail the eventlog from that head.
+  rpc ListDocuments(ListDocumentsRequest) returns (ListDocumentsResponse);
 }
 
 service Schemas {
@@ -267,6 +281,24 @@ message GetPermissionsResponse {
   map<string, string> permissions = 1;
 }
 
+message BulkCheckPermissionsRequest {
+  // UUIDs of the documents to check, at most 200.
+  repeated string uuids = 1;
+  // Permission to check for: "r", "w", "m" or "s".
+  string permission = 2;
+}
+
+message BulkCheckPermissionsResponse {
+  // UUIDs of the requested documents that the client holds the permission
+  // on, in request order. A document the client has no permission on and a
+  // UUID with no document are both left out, so the two cannot be told
+  // apart. Elevated scopes grant the permission without looking at the
+  // document, as in GetPermissions: doc_read_all and doc_admin for "r",
+  // doc_admin for "w". A client holding one gets every requested UUID back,
+  // including UUIDs with no document.
+  repeated string uuids = 1;
+}
+
 message GetEventlogRequest {
   // After specifies the event ID after which to start returning events. A
   // negative value of -N will start from the N most recent events.
@@ -355,6 +387,7 @@ message EventlogItem {
   // when objects (files) were detached in a document update.
   repeated string detached_objects = 19;
   // DeleteRecordId is the ID of the delete record if this was a delete event.
+  // A restore sets restored_from_delete_record_id instead.
   int64 delete_record_id           = 20;
   // DocumentNonce is the unique nonce for this document. If the document is
   // deleted and recreated with the same ID it will still have a unique nonce.
@@ -367,6 +400,15 @@ message EventlogItem {
   // SchemaGeneration is the ID of the schema generation that was used to
   // validate the document.
   int64 schema_generation          = 24;
+  // RestoredFromNonce is the nonce of the deleted generation that a restore
+  // brought back. It is set on every event a restore emits, restore_finished
+  // included, and is empty on all other events. document_nonce is the nonce
+  // of the new generation the restore created.
+  string restored_from_nonce       = 25;
+  // RestoredFromDeleteRecordId is the ID of the delete record a restore
+  // restored the document from. Set on the same events as
+  // restored_from_nonce.
+  int64 restored_from_delete_record_id = 26;
 }
 
 message Timespan {
@@ -873,6 +915,13 @@ message DocumentMeta {
   string nonce                       = 14;
   // Type is the type of the document.
   string type                        = 15;
+  // RestoredFromNonce is the nonce of the deleted generation that this
+  // generation was restored from. Empty if the document wasn't created by a
+  // restore, and for restores made before the repository recorded it.
+  string restored_from_nonce         = 16;
+  // RestoredFromDeleteRecordId is the ID of the delete record that this
+  // generation was restored from. Zero when restored_from_nonce is empty.
+  int64 restored_from_delete_record_id = 17;
 }
 
 message AttachmentRef {
@@ -1317,6 +1366,32 @@ message DeliverableInfo {
   string event_uuid      = 4;
 }
 
+message BulkGetAssignmentInfoRequest {
+  // UUIDs of the assignments to look up, at most 200. An assignment's UUID
+  // is the id of its core/assignment meta block in the planning item.
+  repeated string uuids = 1;
+}
+
+message BulkGetAssignmentInfoResponse {
+  // Items contains one entry per assignment that was found and whose
+  // planning item the client may read. An assignment that does not exist
+  // and one in a planning item the client may not read are both left out,
+  // so the two cannot be told apart.
+  repeated AssignmentInfo items = 1;
+}
+
+message AssignmentInfo {
+  // UUID of the assignment.
+  string uuid          = 1;
+  // UUID of the planning item the assignment currently belongs to.
+  string planning_uuid = 2;
+  // UUID of the planning item's event, empty when it has none.
+  string event_uuid    = 3;
+  // UUIDs of the assignment's deliverables, the documents it links to as
+  // deliverables. Empty when it has none.
+  repeated string deliverable_uuids = 4;
+}
+
 message CreateUploadRequest {
   // Name of the uploaded file, this should be the basename of the file.
   string name             = 1;
@@ -1485,4 +1560,86 @@ message GetSocketTokenResponse {
   string token   = 1;
   // Expires is the expiry time of the token as a RFC3339 timestamp.
   string expires = 2;
+}
+
+message ListDocumentsRequest {
+  // Selectors to list documents for, at least one. Selectors are worked
+  // through in request order, and a page is filled across selector
+  // boundaries. A document that matches more than one selector is returned
+  // once for each of them.
+  repeated ListDocumentsSelector selectors = 1;
+  // Version controls which version of each document is returned.
+  ListVersion version                      = 2;
+  // Subset returns a subset of the documents as specified by a list of newsdoc
+  // value extractors. When given, items carry the extracted values instead of
+  // the document.
+  repeated string subset                   = 3;
+  // IncludeMeta should be set to true to include document meta.
+  bool include_meta                        = 4;
+  // After is the cursor returned as `next` by the previous page. Omit it to
+  // start from the beginning. A cursor is only valid for the request it came
+  // from.
+  string after                             = 5;
+  // Limit is the maximum number of documents to return, capped by the
+  // server. Optional, the server default is used when omitted. A page can
+  // also be cut short by the server's cap on the size of the returned
+  // documents, so a short page does not mean the listing is complete: only
+  // an empty `next` does.
+  int64 limit                              = 6;
+}
+
+message ListDocumentsSelector {
+  // Type of the documents to list. Required.
+  string type                = 1;
+  // Status narrows the selection to the documents whose head for the status
+  // points at a version. A document whose head for the status is an
+  // unpublish (version -1) is not listed. Can not be combined with
+  // workflow_checkpoint.
+  string status              = 2;
+  // WorkflowCheckpoint narrows the selection to the documents whose most
+  // recently reached workflow checkpoint is the given one. Selecting the
+  // type's negative checkpoint, such as "unpublished", requires
+  // LIST_VERSION_CURRENT. Can not be combined with status.
+  string workflow_checkpoint = 3;
+}
+
+enum ListVersion {
+  // Return the version that the selected status head points at. For a
+  // workflow checkpoint selector that is the version the status head named
+  // by the checkpoint points at, and for a selector with only a type it is
+  // the current version. This is the default.
+  LIST_VERSION_SELECTED = 0;
+  // Always return the current version of the document. This changes which
+  // version is returned, never which documents are listed.
+  LIST_VERSION_CURRENT  = 1;
+}
+
+message ListDocumentsResponse {
+  // Items are the listed documents.
+  repeated ListDocumentsItem items = 1;
+  // Next is the cursor to pass as `after` to get the next page. Empty when
+  // the listing is complete.
+  string next                      = 2;
+}
+
+message ListDocumentsItem {
+  // UUID of the document.
+  string uuid                     = 1;
+  // Type of the document.
+  string type                     = 2;
+  // Version is the version of the returned document.
+  int64 version                   = 3;
+  // Selector is the index of the request selector that matched the document.
+  int64 selector                  = 4;
+  // Document is the returned document version. Omitted when a subset was
+  // requested.
+  newsdoc.Document document       = 5;
+  // Subset is the extracted subset of the document.
+  repeated ExtractedValues subset = 6;
+  // Meta is the document meta, when requested. The meta describes the
+  // document as it is now: current version, every status head, ACL, lock,
+  // workflow state and attachments. It is not tied to the returned version,
+  // so an item for the version a status head points at carries the current
+  // version and heads alongside it.
+  DocumentMeta meta               = 7;
 }

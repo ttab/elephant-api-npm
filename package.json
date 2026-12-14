@@ -2,78 +2,94 @@
   "name": "@ttab/elephant-api",
   "private": false,
   "license": "MIT",
-  "version": "0.24.3",
+  "version": "0.25.0",
+  "protoTag": "v0.34.2",
   "type": "module",
+  "description": "Connect-ES messages and service descriptors for every elephant-api service.",
   "exports": {
-    "./repository": {
-      "import": {
-        "types": "./dist/repository/index.d.mts",
-        "default": "./dist/repository/index.mjs"
-      },
-      "require": {
-        "types": "./dist/repository/index.d.cts",
-        "default": "./dist/repository/index.cjs"
-      }
+    "./audio": {
+      "types": "./dist/elephant/stream/v1/audio_pb.d.ts",
+      "default": "./dist/elephant/stream/v1/audio_pb.js"
     },
-    "./repositorysocket": {
-      "import": {
-        "types": "./dist/repositorysocket/index.d.mts",
-        "default": "./dist/repositorysocket/index.mjs"
-      },
-      "require": {
-        "types": "./dist/repositorysocket/index.d.cts",
-        "default": "./dist/repositorysocket/index.cjs"
-      }
+    "./clips": {
+      "types": "./dist/elephant/stream/v1/clips_pb.d.ts",
+      "default": "./dist/elephant/stream/v1/clips_pb.js"
     },
-    "./newsdoc": {
-      "import": {
-        "types": "./dist/newsdoc/newsdoc.d.mts",
-        "default": "./dist/newsdoc/newsdoc.mjs"
-      },
-      "require": {
-        "types": "./dist/newsdoc/newsdoc.d.cts",
-        "default": "./dist/newsdoc/newsdoc.cjs"
-      }
+    "./collab": {
+      "types": "./dist/elephant/collab/v1/service_pb.d.ts",
+      "default": "./dist/elephant/collab/v1/service_pb.js"
+    },
+    "./config_source": {
+      "types": "./dist/elephant/environment/v1/config_source_pb.d.ts",
+      "default": "./dist/elephant/environment/v1/config_source_pb.js"
+    },
+    "./delegate": {
+      "types": "./dist/elephant/delegate/v1/service_pb.d.ts",
+      "default": "./dist/elephant/delegate/v1/service_pb.js"
+    },
+    "./environment": {
+      "types": "./dist/elephant/environment/v1/service_pb.d.ts",
+      "default": "./dist/elephant/environment/v1/service_pb.js"
+    },
+    "./errormeta": {
+      "types": "./dist/elephantine/rpc/errormeta_pb.d.ts",
+      "default": "./dist/elephantine/rpc/errormeta_pb.js"
     },
     "./index": {
-      "import": {
-        "types": "./dist/index/index.d.mts",
-        "default": "./dist/index/index.mjs"
-      },
-      "require": {
-        "types": "./dist/index/index.d.cts",
-        "default": "./dist/index/index.cjs"
-      }
+      "types": "./dist/index/service_pb.d.ts",
+      "default": "./dist/index/service_pb.js"
     },
-    "./spell": {
-      "import": {
-        "types": "./dist/spell/index.d.mts",
-        "default": "./dist/spell/index.mjs"
-      },
-      "require": {
-        "types": "./dist/spell/index.d.cts",
-        "default": "./dist/spell/index.cjs"
-      }
+    "./newsdoc": {
+      "types": "./dist/newsdoc/newsdoc_pb.d.ts",
+      "default": "./dist/newsdoc/newsdoc_pb.js"
     },
-    "./user": {
-      "import": {
-        "types": "./dist/user/index.d.mts",
-        "default": "./dist/user/index.mjs"
-      },
-      "require": {
-        "types": "./dist/user/index.d.cts",
-        "default": "./dist/user/index.cjs"
-      }
+    "./photos": {
+      "types": "./dist/elephant/stream/v1/photos_pb.d.ts",
+      "default": "./dist/elephant/stream/v1/photos_pb.js"
+    },
+    "./playback": {
+      "types": "./dist/elephant/stream/v1/playback_pb.d.ts",
+      "default": "./dist/elephant/stream/v1/playback_pb.js"
     },
     "./replicant": {
-      "import": {
-        "types": "./dist/replicant/index.d.mts",
-        "default": "./dist/replicant/index.mjs"
-      },
-      "require": {
-        "types": "./dist/replicant/index.d.cts",
-        "default": "./dist/replicant/index.cjs"
-      }
+      "types": "./dist/replicant/service_pb.d.ts",
+      "default": "./dist/replicant/service_pb.js"
+    },
+    "./repository": {
+      "types": "./dist/repository/service_pb.d.ts",
+      "default": "./dist/repository/service_pb.js"
+    },
+    "./repositorysocket": {
+      "types": "./dist/repositorysocket/service_pb.d.ts",
+      "default": "./dist/repositorysocket/service_pb.js"
+    },
+    "./spell": {
+      "types": "./dist/spell/service_pb.d.ts",
+      "default": "./dist/spell/service_pb.js"
+    },
+    "./stream": {
+      "types": "./dist/elephant/stream/v1/service_pb.d.ts",
+      "default": "./dist/elephant/stream/v1/service_pb.js"
+    },
+    "./tables": {
+      "types": "./dist/elephant/tables/v1/service_pb.d.ts",
+      "default": "./dist/elephant/tables/v1/service_pb.js"
+    },
+    "./transcripts": {
+      "types": "./dist/elephant/stream/v1/transcripts_pb.d.ts",
+      "default": "./dist/elephant/stream/v1/transcripts_pb.js"
+    },
+    "./uploads": {
+      "types": "./dist/elephant/stream/v1/uploads_pb.d.ts",
+      "default": "./dist/elephant/stream/v1/uploads_pb.js"
+    },
+    "./user": {
+      "types": "./dist/user/service_pb.d.ts",
+      "default": "./dist/user/service_pb.js"
+    },
+    "./user/v1": {
+      "types": "./dist/elephant/user/v1/service_pb.d.ts",
+      "default": "./dist/elephant/user/v1/service_pb.js"
     },
     "./package.json": "./package.json"
   },
@@ -84,26 +100,26 @@
     "type": "git",
     "url": "https://github.com/ttab/elephant-api-npm"
   },
-  "scripts": {
-    "test": "echo \"no tests\"",
-    "typecheck": "tsc --noEmit",
-    "lint": "eslint . --cache --report-unused-disable-directives --max-warnings 0",
-    "build": "pnpm run typecheck && tsdown",
-    "update": "bash scripts/update.sh",
-    "prepublishOnly": "pnpm run build"
-  },
-  "author": "",
-  "description": "",
-  "devDependencies": {
-    "@protobuf-ts/plugin": "^2.11.1",
-    "tsdown": "^0.22.14",
-    "typescript": "^6.0.3"
-  },
   "files": [
     "dist"
   ],
+  "scripts": {
+    "update": "bash scripts/update.sh",
+    "generate": "bash scripts/generate.sh",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint . --cache --report-unused-disable-directives --max-warnings 0",
+    "test": "vitest run",
+    "prepublishOnly": "pnpm run build"
+  },
   "dependencies": {
-    "@protobuf-ts/runtime": "^2.11.1",
-    "@protobuf-ts/runtime-rpc": "^2.11.1"
+    "@bufbuild/protobuf": "^2.15.0"
+  },
+  "devDependencies": {
+    "@bufbuild/buf": "1.72.0",
+    "@bufbuild/protoc-gen-es": "2.15.0",
+    "@connectrpc/connect": "^2.2.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.0"
   }
 }

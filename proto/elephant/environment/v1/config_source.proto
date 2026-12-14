@@ -1,0 +1,562 @@
+syntax = "proto3";
+
+package elephant.environment.v1;
+
+import "elephant/environment/v1/service.proto";
+
+option go_package = "github.com/ttab/elephant-api/elephant/environment/v1;environmentv1";
+
+// ConfigSourceService is for the organisation's administrators, as the
+// user: the deployment's config source, the git repository, branch and
+// folder the installation's configuration is kept in. A deployment has at
+// most one, and it plans the repository's configuration and every
+// environment of the deployment with an "<environment id>.env.hcl" file in
+// the folder.
+//
+// The service reads the repository with a deploy key of its own: an
+// Ed25519 key pair it generates when the source is registered, of which it
+// answers only the public key. The organisation adds that key to the
+// repository as a read-only deploy key. The private key never leaves the
+// service, and no method accepts one.
+//
+// Nothing in a source is part of an environment revision.
+//
+// The service polls the source's branch and keeps a plan for its head
+// commit: what applying it would change in the repository and in every
+// environment with an "<environment id>.env.hcl" file, and what validation
+// thinks of it. Planning only reads; nothing is applied by a poll. Plans
+// show the configuration repository's contents, so they are read under
+// env_admin only: env_read and env_validate see no plan.
+//
+// A person applies the head's plan with ApplyPlan, naming the commit and
+// the plan's digest. Nothing is applied without a person: a poll never
+// applies. Every write an apply makes is made as the person applying: the
+// repository's changes with their token, forwarded to the repository, and
+// the environments' revisions in the service as the authenticated caller.
+// The service's own credentials never execute a change.
+//
+// Every method takes env_admin. Refusals carry a reason in the error
+// metadata: source_exists, no_sealing_key, host_not_allowed, no_org,
+// wrong_org, no_config_source, not_planned, no_such_apply and, from
+// PlanBranch and ApplyPlan, the reasons a SourcePoll fails with; ApplyPlan
+// adds its own (see ApplyPlan).
+service ConfigSourceService {
+  // GetConfigSource answers the source, if one is registered, and the log
+  // of every change made to the deployment's source.
+  rpc GetConfigSource(GetConfigSourceRequest) returns (GetConfigSourceResponse);
+  // RegisterConfigSource registers the deployment's source and generates
+  // its deploy key. It is refused with already_exists, reason
+  // source_exists, when a source is registered: change it with
+  // UpdateConfigSource, or remove it first.
+  rpc RegisterConfigSource(RegisterConfigSourceRequest) returns (RegisterConfigSourceResponse);
+  // UpdateConfigSource changes the repository, branch or folder of the
+  // source. The deploy key is kept; a key added to another repository is
+  // re-keyed with RekeyConfigSource.
+  rpc UpdateConfigSource(UpdateConfigSourceRequest) returns (UpdateConfigSourceResponse);
+  // RekeyConfigSource generates a new deploy key for the source and
+  // answers its public key. The old private key is destroyed at once, so
+  // the service cannot read the repository until the new key is added.
+  rpc RekeyConfigSource(RekeyConfigSourceRequest) returns (RekeyConfigSourceResponse);
+  // RemoveConfigSource removes the source and destroys its deploy key.
+  rpc RemoveConfigSource(RemoveConfigSourceRequest) returns (RemoveConfigSourceResponse);
+  // CheckConfigSource reaches the repository with the deploy key and
+  // looks up the branch. It answers the branch's head commit, or why the
+  // repository could not be read; the outcome is also kept on the source.
+  rpc CheckConfigSource(CheckConfigSourceRequest) returns (CheckConfigSourceResponse);
+  // GetPlan answers a stored plan of the source's branch: the latest, or
+  // the one with the digest asked for. It is refused with not_found,
+  // reason not_planned, before the first plan is stored, and reason
+  // no_config_source when no source is registered.
+  rpc GetPlan(GetPlanRequest) returns (GetPlanResponse);
+  // ListPlans answers the stored plans of the deployment's source, newest
+  // first, without their changes.
+  rpc ListPlans(ListPlansRequest) returns (ListPlansResponse);
+  // PlanBranch fetches a branch of the source's repository and plans its
+  // head now, to look at. The plan is answered, not stored, and can never
+  // be applied: only the registered branch's head is applied. A branch
+  // that cannot be fetched or planned is refused with failed_precondition
+  // and the reason a SourcePoll fails with.
+  rpc PlanBranch(PlanBranchRequest) returns (PlanBranchResponse);
+  // ApplyPlan applies the plan of the registered branch's head: the
+  // repository's changes first, in order, then each environment's write,
+  // which validation holds to the schema set the repository then has
+  // active. It takes env_admin, and the scopes the plan's changes need
+  // (Plan.required_scopes); a plan with no repository changes needs
+  // env_admin only. The repository's changes are written with the
+  // caller's token, forwarded to the repository, so the caller's token
+  // has to be one the repository accepts; a token bound to a key cannot
+  // be forwarded.
+  //
+  // Before executing anything the service fetches the head and plans it
+  // again, and refuses with failed_precondition when:
+  //
+  // - the commit is not the branch's head: reason not_head, with the head
+  //   in the "head" metadata;
+  // - the digest differs from the new plan's: reason plan_changed, with
+  //   the new digest in the "digest" metadata and the new Plan as an
+  //   error detail; the plan is also stored, for GetPlan;
+  // - validation found an error in the plan: reason plan_invalid;
+  // - a revision is pending on an environment the plan writes: reason
+  //   revision_pending, with "environment" and "pending";
+  // - the plan lowers a part or the core and lower is not set: reason
+  //   lower_required.
+  //
+  // A token missing a scope the plan needs is refused with
+  // permission_denied, reason missing_scopes, naming them in the
+  // "missing_scopes" metadata (space-separated); a token bound to a key
+  // with permission_denied, reason token_bound. Only one apply runs at a
+  // time: while one runs another is refused with aborted, reason
+  // apply_running, naming it in the "apply" metadata. A fetch or plan that
+  // fails is refused as PlanBranch's is.
+  //
+  // Every apply that gets past env_admin, a bound token and a running
+  // apply is recorded, refused or not (see Apply). An apply that fails after it started executing is refused
+  // with aborted, reason apply_partial when some changes were made or
+  // apply_failed when none was, naming the record in "apply"; it is
+  // resumed by applying the new head plan, whose digest is that of the
+  // changes left.
+  rpc ApplyPlan(ApplyPlanRequest) returns (ApplyPlanResponse);
+  // GetApply answers one recorded apply, with what it executed. An id no
+  // apply has is refused with not_found, reason no_such_apply.
+  rpc GetApply(GetApplyRequest) returns (GetApplyResponse);
+  // ListApplies answers the recorded applies of the deployment, newest
+  // first, without what they executed.
+  rpc ListApplies(ListAppliesRequest) returns (ListAppliesResponse);
+}
+
+// ConfigSource is the deployment's config source.
+message ConfigSource {
+  // The source's id, generated at registration. A source removed and
+  // registered again has a new id.
+  string id = 1;
+  // The repository, as an SSH URL to a host the service is configured
+  // with: "git@github.com:org/repo.git" or
+  // "ssh://git@github.com/org/repo.git".
+  string repository_url = 2;
+  // The branch, without "refs/heads/".
+  string branch = 3;
+  // The folder within the repository, "" for its root.
+  string path = 4;
+  // The deploy key the service reads the repository with.
+  DeployKey key = 5;
+  // RFC 3339.
+  string created_at = 6;
+  Actor created_by = 7;
+  // RFC 3339; the latest change, including a re-key.
+  string updated_at = 8;
+  Actor updated_by = 9;
+  // The outcome of the latest CheckConfigSource, unset until the first.
+  SourceCheck last_check = 10;
+  // The outcome of the latest poll of the branch, unset until the first.
+  SourcePoll last_poll = 11;
+}
+
+// SourcePoll is the outcome of fetching the source's branch and planning
+// its head commit.
+message SourcePoll {
+  // True when the head was fetched and planned.
+  bool ok = 1;
+  // The head commit fetched; set when the fetch succeeded, even if the
+  // plan failed.
+  string commit = 2;
+  // Why the poll failed, when not ok. A fetch fails with the reasons of a
+  // SourceCheck. A plan fails with: tree_invalid (the folder is not a
+  // configuration tree: HCL that does not parse, a symlink, a limit
+  // exceeded), lock_mismatch (a schema's bytes on the hub, or an
+  // exemplar, differ from schema.lock.json, or the lockfile is missing),
+  // schema_unavailable (a schema is not on the hub at its set's version,
+  // or is revoked or unsigned), schema_publisher_unknown (a schema is
+  // signed by a publisher that is not on the allow-list of every
+  // environment the plan covers, or whose signature does not verify with
+  // the allow-list's key), hub_unavailable, repository_unavailable (the
+  // repository's current state could not be read) or plan_failed.
+  string reason = 3;
+  // A message for a person, when not ok.
+  string message = 4;
+  // RFC 3339.
+  string polled_at = 5;
+  // The digest of the plan the poll made, when ok.
+  string plan_digest = 6;
+}
+
+// Plan is what applying a commit of the source would change.
+message Plan {
+  // The source the commit was fetched from.
+  string source_id = 1;
+  // The branch the commit was the head of, without "refs/heads/".
+  string branch = 2;
+  // The commit planned.
+  string commit = 3;
+  // The hash over the plan's changes in execution order,
+  // "sha256:<hex>". It covers only what git says the changes write:
+  // never the carried-over user targets, an if_revision or lower. An
+  // apply names it.
+  string digest = 4;
+  // RFC 3339; when the plan was made.
+  string created_at = 5;
+  // True for a plan of the registered branch's head, the only kind that
+  // can be applied.
+  bool head = 6;
+  // False when validation found an error in any environment.
+  bool valid = 7;
+  // True when an environment change lowers a part or the core, which an
+  // apply has to confirm with lower.
+  bool lowers = 8;
+  // The scopes a token needs to apply every change: schema_admin,
+  // workflow_admin, metrics_admin, env_admin.
+  repeated string required_scopes = 9;
+  // The schema set the plan leaves active, as loaded from the hub and
+  // checked against schema.lock.json.
+  repeated PlanSchema schemas = 10;
+  // The repository's changes, in execution order. They run before the
+  // environments' changes.
+  repeated RepositoryChange repository = 11;
+  // One entry per environment the plan covers, by id.
+  repeated EnvironmentPlan environments = 12;
+  // Environments the commit has a file for that the deployment does not
+  // hold, such as another deployment's on a branch that carries every
+  // environment's file. They are neither planned nor created.
+  repeated string not_held = 13;
+}
+
+// PlanSchema is one schema of the set a plan activates.
+message PlanSchema {
+  string name = 1;
+  string version = 2;
+  // Hex SHA-256 of the schema's bytes, as schema.lock.json holds it.
+  string sha256 = 3;
+  // SSH SHA256 fingerprint of the publisher that signed it.
+  string signing_identity = 4;
+}
+
+// RepositoryChange is one change to the repository's configuration.
+message RepositoryChange {
+  // What is changed, the "kind" of the change's serialised form, such as
+  // "schema_generation", "status" or "workflow".
+  string kind = 1;
+  // "+", "~" or "-".
+  string operation = 2;
+  // For a person; not stable.
+  string description = 3;
+  repeated string warnings = 4;
+  // The scopes executing the change needs.
+  repeated string scopes = 5;
+}
+
+// EnvironmentPlan is what a plan says about one environment.
+message EnvironmentPlan {
+  string id = 1;
+  // False when the environment already holds what the commit says.
+  bool changed = 2;
+  // "+" for a first revision, "~" for a new one; empty when unchanged.
+  string operation = 3;
+  // The current revision the write would be made over; 0 when none is
+  // current.
+  int64 current_revision = 4;
+  // The pending revision when the plan was made: the write is refused
+  // while one is pending.
+  int64 pending_revision = 5;
+  // The whole content the write would supply: the commit's content with
+  // the current user targets carried over. Unset when unchanged.
+  EnvironmentContent content = 6;
+  // A unified diff of the current content and the commit's, both
+  // without user targets, as indented JSON. Empty when unchanged.
+  string diff = 7;
+  // Validation's answer for the content the write would supply, or for
+  // the current content when nothing changes, assuming the schema set
+  // the same plan activates.
+  ValidateEnvironmentResponse validation = 8;
+  // The problems that sit in a carried-over user target, which a commit
+  // cannot fix: they are fixed through the API.
+  repeated Problem user_target_problems = 9;
+  // Set when the current revision was made by Restore, which the change
+  // undoes: the revision restored.
+  int64 undoes_restore_of = 10;
+  // True when the change undoes a direct write: the current revision was
+  // written through the API after an apply from the source.
+  bool undoes_direct_write = 11;
+  // For a person: a pending revision, an undone restore or direct write,
+  // lowerings and validation's problems.
+  repeated string warnings = 12;
+}
+
+// PlanSummary is a stored plan without its changes.
+message PlanSummary {
+  string source_id = 1;
+  string branch = 2;
+  string commit = 3;
+  string digest = 4;
+  string created_at = 5;
+  bool valid = 6;
+  bool lowers = 7;
+  // The number of changes, the repository's and the environments'.
+  int32 changes = 8;
+}
+
+// DeployKey is the public half of a source's deploy key.
+message DeployKey {
+  // The key in authorized_keys form, as a deploy key is added:
+  // "ssh-ed25519 AAAA... elephant-environment".
+  string public_key = 1;
+  // SSH SHA256 fingerprint of the key.
+  string fingerprint = 2;
+  // RFC 3339; when the key was generated.
+  string created_at = 3;
+}
+
+// SourceCheck is the outcome of reaching the source's repository.
+message SourceCheck {
+  // True when the repository was read and the branch found.
+  bool ok = 1;
+  // The branch's head commit, when ok.
+  string commit = 2;
+  // Why the repository could not be read, when not ok: key_refused (the
+  // deploy key is not added to the repository, or the repository does not
+  // exist), branch_missing, empty_repository, host_key_mismatch,
+  // host_not_allowed, key_unreadable (the deploy key is sealed under a
+  // sealing key the service is no longer configured with), unreachable or
+  // failed.
+  string reason = 3;
+  // A message for a person, when not ok.
+  string message = 4;
+  // RFC 3339.
+  string checked_at = 5;
+}
+
+// ConfigSourceLogEntry is one change to the deployment's source.
+message ConfigSourceLogEntry {
+  int64 id = 1;
+  ConfigSourceAction action = 2;
+  // The id of the source changed.
+  string source_id = 3;
+  // The source's repository, branch and folder after the change; before
+  // it, for a removal.
+  string repository_url = 4;
+  string branch = 5;
+  string path = 6;
+  // Fingerprint of the deploy key after the change; of the key destroyed,
+  // for a removal.
+  string key_fingerprint = 7;
+  // RFC 3339.
+  string created_at = 8;
+  Actor actor = 9;
+}
+
+enum ConfigSourceAction {
+  CONFIG_SOURCE_ACTION_UNSPECIFIED = 0;
+  CONFIG_SOURCE_ACTION_REGISTERED = 1;
+  CONFIG_SOURCE_ACTION_CHANGED = 2;
+  CONFIG_SOURCE_ACTION_REKEYED = 3;
+  CONFIG_SOURCE_ACTION_REMOVED = 4;
+}
+
+message GetConfigSourceRequest {}
+
+message GetConfigSourceResponse {
+  // Unset when no source is registered.
+  ConfigSource source = 1;
+  // Newest first, bounded; it outlives the sources it names.
+  repeated ConfigSourceLogEntry log = 2;
+}
+
+message RegisterConfigSourceRequest {
+  // An SSH URL to a host the service is configured with, naming the user,
+  // such as "git@github.com:org/repo.git". Every other form is refused,
+  // a bare path included, as is a host the service is not configured
+  // with (reason host_not_allowed) or a port other than the host's.
+  string repository_url = 1;
+  // The branch, without "refs/heads/".
+  string branch = 2;
+  // The folder within the repository; "" for its root.
+  string path = 3;
+}
+
+message RegisterConfigSourceResponse {
+  // The source, with the deploy key to add to the repository.
+  ConfigSource source = 1;
+}
+
+message UpdateConfigSourceRequest {
+  // The id of the source to change; another is not_found, so that a
+  // change is never made to a source registered since the caller read it.
+  string id = 1;
+  string repository_url = 2;
+  string branch = 3;
+  string path = 4;
+}
+
+message UpdateConfigSourceResponse {
+  ConfigSource source = 1;
+}
+
+message RekeyConfigSourceRequest {
+  // The id of the source to re-key.
+  string id = 1;
+}
+
+message RekeyConfigSourceResponse {
+  // The source, with the new deploy key to add to the repository in place
+  // of the old one.
+  ConfigSource source = 1;
+}
+
+message RemoveConfigSourceRequest {
+  // The id of the source to remove.
+  string id = 1;
+}
+
+message RemoveConfigSourceResponse {}
+
+message CheckConfigSourceRequest {
+  // The id of the source to check.
+  string id = 1;
+}
+
+message CheckConfigSourceResponse {
+  SourceCheck check = 1;
+}
+
+message GetPlanRequest {
+  // The digest of a stored plan; empty for the latest.
+  string digest = 1;
+}
+
+message GetPlanResponse {
+  Plan plan = 1;
+  // True when the plan is the latest stored for the source.
+  bool latest = 2;
+}
+
+message ListPlansRequest {
+  // At most this many; 0 for the default of 50, at most 200.
+  int32 limit = 1;
+}
+
+message ListPlansResponse {
+  // Newest first.
+  repeated PlanSummary plans = 1;
+}
+
+message PlanBranchRequest {
+  // A branch of the source's repository, without "refs/heads/". Empty
+  // plans the source's own branch.
+  string branch = 1;
+}
+
+message PlanBranchResponse {
+  Plan plan = 1;
+}
+
+message ApplyPlanRequest {
+  // The commit to apply, which has to be the registered branch's head.
+  string commit = 1;
+  // The digest of the plan the caller read and means to apply.
+  string digest = 2;
+  // Confirms that the plan may lower a part or the core.
+  bool lower = 3;
+}
+
+message ApplyPlanResponse {
+  // The record of the apply, in state succeeded.
+  Apply apply = 1;
+}
+
+message GetApplyRequest {
+  int64 id = 1;
+}
+
+message GetApplyResponse {
+  Apply apply = 1;
+}
+
+message ListAppliesRequest {
+  // At most this many; 0 for the default of 50, at most 200.
+  int32 limit = 1;
+  // Only applies with an id below this; 0 for the newest.
+  int64 before = 2;
+}
+
+message ListAppliesResponse {
+  // Newest first, without repository and revisions.
+  repeated Apply applies = 1;
+}
+
+// Apply is the record of one apply of the config source's head.
+message Apply {
+  int64 id = 1;
+  // The source applied from.
+  string source_id = 2;
+  string branch = 3;
+  // The commit the caller named.
+  string commit = 4;
+  // The digest of the plan the caller named.
+  string digest = 5;
+  ApplyState state = 6;
+  // Who applied it: the token's subject and name.
+  Actor applied_by = 7;
+  // RFC 3339.
+  string started_at = 8;
+  // RFC 3339; empty while running.
+  string finished_at = 9;
+  // True when the caller confirmed lowerings with lower.
+  bool lower = 10;
+  // The id of the partial or interrupted apply this one resumes, 0 when
+  // none. The apply it resumes names this one in resumed_by.
+  int64 resumes = 11;
+  // The id of the apply that resumed this one, 0 when none.
+  int64 resumed_by = 12;
+  // Why it was refused or failed, for a refused, failed, partial or
+  // interrupted apply: a refusal's reason, or apply_failed and
+  // apply_partial.
+  string reason = 13;
+  // A message for a person, with the reason.
+  string message = 14;
+  // The repository's changes executed, in order. A change that failed is
+  // not listed; the message says why.
+  repeated AppliedChange repository = 15;
+  // The environment revisions written, in order.
+  repeated AppliedRevision revisions = 16;
+  // The number of changes in the plan applied, the repository's and the
+  // environments'; 0 for a refused apply.
+  int32 planned_changes = 17;
+}
+
+// ApplyState is where an apply is.
+enum ApplyState {
+  APPLY_STATE_UNSPECIFIED = 0;
+  // Executing; at most one apply is running at a time.
+  APPLY_STATE_RUNNING = 1;
+  // Every change of the plan was made. A revision written may still be
+  // pending (see AppliedRevision.pending).
+  APPLY_STATE_SUCCEEDED = 2;
+  // Refused before anything was executed; reason says why.
+  APPLY_STATE_REFUSED = 3;
+  // The first change failed: nothing was made.
+  APPLY_STATE_FAILED = 4;
+  // A change failed after others were made: the repository or the
+  // environments hold part of the commit. Applying the new head plan
+  // resumes it.
+  APPLY_STATE_PARTIAL = 5;
+  // Left running by a replica that stopped, and cleaned up by another.
+  // What it executed before it stopped is listed.
+  APPLY_STATE_INTERRUPTED = 6;
+}
+
+// AppliedChange is one repository change an apply executed.
+message AppliedChange {
+  // As RepositoryChange.kind.
+  string kind = 1;
+  string operation = 2;
+  // For a person; not stable.
+  string description = 3;
+}
+
+// AppliedRevision is one environment revision an apply wrote.
+message AppliedRevision {
+  string environment = 1;
+  int64 revision = 2;
+  // True when the revision was pending when written: it becomes current
+  // when chrome's server reports that the collab instance took it, or is
+  // abandoned.
+  bool pending = 3;
+}

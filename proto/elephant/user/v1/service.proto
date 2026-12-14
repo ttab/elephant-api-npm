@@ -1,0 +1,392 @@
+syntax = "proto3";
+
+package elephant.user.v1;
+
+import "newsdoc/newsdoc.proto";
+
+option go_package = "github.com/ttab/elephant-api/elephant/user/v1;userv1";
+
+// NotificationsService is the notification feed: rows under a user, unit or
+// org key, delivered on a server stream and listable. Subscriptions decide
+// which document events become rows for a user; the claims in the reader's
+// token decide which keys it reads.
+//
+// Every method but Ingest requires the `user` scope. Ingest requires the
+// `user_notify` scope.
+//
+// Timestamps in this service are RFC3339 with fractional seconds.
+service NotificationsService {
+  // Opens the caller's notification stream. The keys are read from the
+  // token: the caller's user uri, every unit and the org. The server first
+  // sends the rows after its cursor for each key, no older than the replay
+  // window, then live rows as they are written, and a keepalive when the
+  // stream has been quiet. The cursor is held by the server.
+  //
+  // The stream ends with unauthenticated when the token expires and with
+  // unavailable when the server drains; the client then reopens it, with a
+  // fresh token for the former.
+  rpc Stream(StreamRequest) returns (stream StreamResponse);
+
+  // Lists the caller's rows across all its keys, newest first, paged on
+  // created, key and id.
+  rpc ListNotifications(ListNotificationsRequest) returns (ListNotificationsResponse);
+
+  // Subscribes a user to documents, so that events about them become rows
+  // under the user's key. Subscribing another user needs write permission on
+  // each document, as the repository answers it for the caller's token;
+  // otherwise the request is refused with permission_denied and nothing is
+  // written. Subscribing the same combination again keeps the later of the
+  // two expiries, and a permanent subscription stays permanent.
+  rpc Subscribe(SubscribeRequest) returns (SubscribeResponse);
+
+  // Removes a user's subscriptions to documents; see UnsubscribeRequest.
+  // Unsubscribing another user needs write permission on each document, as
+  // for Subscribe.
+  rpc Unsubscribe(UnsubscribeRequest) returns (UnsubscribeResponse);
+
+  // Lists a user's live subscriptions. Listing another user's needs the
+  // `doc_admin` scope; otherwise the request is refused with
+  // permission_denied.
+  rpc ListSubscriptions(ListSubscriptionsRequest) returns (ListSubscriptionsResponse);
+
+  // Records an event about a document. Without a recipient the service
+  // writes a row under the key of every live subscription that matches the
+  // event; with one it writes a single row under that key only. Repeating a
+  // request with the same event_uuid under the same key is a no-op.
+  rpc Ingest(IngestRequest) returns (IngestResponse);
+}
+
+// Notification is one row, identified by key and id. The same event under
+// several of the caller's keys is several rows with one event_uuid.
+message Notification {
+  // The key the row belongs to: a user, unit or org uri.
+  string key = 1;
+  // Per-key id, commit-ordered within the key.
+  int64 id = 2;
+  // What happened, in reverse domain notation, such as
+  // "se.ecms.user.comments.created". A client ignores kinds it does not
+  // know.
+  string kind = 3;
+  // UUID of the document the event is about. Always set.
+  string document_uuid = 4;
+  // Type of the document the event is about.
+  string document_type = 5;
+  // The things inside the document that the event is about; see Reference.
+  repeated Reference refs = 6;
+  // Who did it: a user uri, or core://application/<name> for a service.
+  // Always set.
+  string actor = 7;
+  // The producer's id for the event, shared by its rows under every key.
+  string event_uuid = 8;
+  // RFC3339 timestamp for when the row was written.
+  string created = 9;
+  // Producer-supplied facts for display; a hint, never the source of truth.
+  map<string, string> meta = 10;
+}
+
+// Reference names a thing inside the event's document that the event is
+// about, such as a thread or an assignment. Subscriptions with a ref_uuid
+// match the event through the uuid of its refs. An event with any ref is
+// not document-level.
+message Reference {
+  // What the reference is: "thread", "comment", "assignment", "picture",
+  // "mention".
+  string rel = 1;
+  // UUID of the referenced entity. Required; the nil uuid is refused.
+  string uuid = 2;
+  // Type of the referenced entity, when it is a document.
+  string type = 3;
+  // URI of the referenced entity, set on outgoing refs only, when the ref
+  // points at a person, such as a mentioned user. Then uuid is the uuidv5
+  // of the uri in the URL namespace.
+  string uri = 4;
+}
+
+message StreamRequest {
+  // How far back to replay on start, per key, in seconds. Zero means the
+  // server default (24 h); a value over the server's maximum is treated as
+  // the maximum.
+  int64 replay_window_seconds = 1;
+}
+
+message StreamResponse {
+  oneof payload {
+    // A row, replayed or live.
+    Notification notification = 1;
+    // Sent when the stream has otherwise been quiet.
+    Keepalive keepalive = 2;
+  }
+}
+
+// Keepalive is sent when the stream has been quiet for the server's
+// keepalive interval.
+message Keepalive {
+  // RFC3339 timestamp of the server's clock.
+  string server_time = 1;
+}
+
+// ListNotificationsRequest pages through rows ordered by created, key and
+// id, newest first. For the next page, pass the created, key and id of the
+// last returned row in before, before_key and before_id: the page is the
+// rows that sort strictly before them. before alone lists rows created
+// strictly before that time.
+message ListNotificationsRequest {
+  // RFC3339 timestamp; lists rows created before this time. Empty lists
+  // from the newest.
+  string before = 1;
+  // Number of rows to return. Defaults to 50; a value over 200 is treated
+  // as 200.
+  int32 limit = 2;
+  // The key of the last row of the previous page.
+  string before_key = 3;
+  // The id of the last row of the previous page.
+  int64 before_id = 4;
+}
+
+message ListNotificationsResponse {
+  // Rows sorted by created, key and id, newest first.
+  repeated Notification notifications = 1;
+}
+
+message SubscribeRequest {
+  // The user to subscribe, a user uri. Empty for the caller.
+  string user = 1;
+  // The documents to subscribe to.
+  repeated SubscriptionItem items = 2;
+}
+
+// SubscriptionItem is one subscription: a document, which of its events it
+// covers and how long it lives. Without kind_prefix, ref_uuid and doc_only
+// it covers every event about the document. A user can hold one
+// subscription per distinct combination of the four.
+message SubscriptionItem {
+  // UUID of the document. Required.
+  string document_uuid = 1;
+  // How long the subscription lives. None given means the server's default
+  // TTL.
+  oneof lifetime {
+    // Seconds from now.
+    int64 ttl_seconds = 2;
+    // RFC3339 timestamp at which the subscription ends.
+    string until = 3;
+    // The subscription ends only by Unsubscribe.
+    bool permanent = 4;
+  }
+  // A kind, or a prefix of one on label boundaries: "se.ecms.user.comments"
+  // matches "se.ecms.user.comments.created" but not
+  // "se.ecms.user.commentsx". Must be in reverse domain notation with at
+  // least two labels, or the request is refused with invalid_argument.
+  // Empty matches every kind.
+  string kind_prefix = 5;
+  // UUID of a thing inside the document; only events with a ref carrying it
+  // match. Empty or the nil uuid matches every event.
+  string ref_uuid = 6;
+  // Only events with no refs match. An item with both ref_uuid and doc_only
+  // is refused with invalid_argument.
+  bool doc_only = 7;
+}
+
+message SubscribeResponse {
+  // The subscriptions as stored, with their expiry.
+  repeated Subscription subscriptions = 1;
+}
+
+// Subscription is a user's subscription to a document.
+message Subscription {
+  // The subscribed user, a user uri.
+  string user = 1;
+  // UUID of the document.
+  string document_uuid = 2;
+  // RFC3339 timestamp at which the subscription ends. Empty for a
+  // permanent subscription.
+  string expires = 3;
+  // See SubscriptionItem.kind_prefix. Empty for every kind.
+  string kind_prefix = 4;
+  // See SubscriptionItem.ref_uuid. Empty for every event.
+  string ref_uuid = 5;
+  // See SubscriptionItem.doc_only.
+  bool doc_only = 6;
+}
+
+// UnsubscribeRequest names the subscriptions to remove. At least one of
+// document_uuids or items is required; with both, both are removed.
+message UnsubscribeRequest {
+  // The user to unsubscribe, a user uri. Empty for the caller.
+  string user = 1;
+  // UUIDs of documents whose broad subscription to remove: the one with no
+  // kind prefix, no ref and not document-only. Narrower subscriptions on the
+  // same documents are left in place.
+  repeated string document_uuids = 2;
+  // Subscriptions to remove, each named exactly.
+  repeated SubscriptionSelector items = 3;
+}
+
+// SubscriptionSelector names one subscription by all four of its
+// dimensions. An empty field matches only a subscription with that
+// dimension empty; the nil uuid in ref_uuid reads as empty.
+message SubscriptionSelector {
+  // UUID of the document. Required.
+  string document_uuid = 1;
+  // See SubscriptionItem.kind_prefix.
+  string kind_prefix = 2;
+  // See SubscriptionItem.ref_uuid.
+  string ref_uuid = 3;
+  // See SubscriptionItem.doc_only.
+  bool doc_only = 4;
+}
+
+message UnsubscribeResponse {}
+
+message ListSubscriptionsRequest {
+  // The user whose subscriptions to list, a user uri. Empty for the caller.
+  string user = 1;
+}
+
+message ListSubscriptionsResponse {
+  // The user's live subscriptions, ordered by document uuid, then kind
+  // prefix, ref uuid and document-only.
+  repeated Subscription subscriptions = 1;
+}
+
+message IngestRequest {
+  // UUID of the repository document the event is about. Required.
+  string document_uuid = 1;
+  // Type of the document the event is about.
+  string document_type = 2;
+  // What happened, in reverse domain notation; see Notification.kind.
+  string kind = 3;
+  // The things inside the document that the event is about; see Reference.
+  // A ref with a uri is refused with invalid_argument.
+  repeated Reference refs = 4;
+  // Who did it; see Notification.actor.
+  string actor = 5;
+  // The event's id, chosen by the producer. Required. It is the
+  // idempotency key per row key.
+  string event_uuid = 6;
+  // Producer-supplied facts for display; see Notification.meta.
+  map<string, string> meta = 7;
+  // A user, unit or org uri the producer already holds for this event. When
+  // set, the row lands under this key only and subscribers get nothing from
+  // this request.
+  string recipient = 8;
+}
+
+// IngestResponse is empty, so a producer never learns who was subscribed.
+message IngestResponse {}
+
+// InboxService holds durable messages addressed to a user, a unit or an org:
+// one message however wide the recipient, with read state per reader.
+// Delivery is through NotificationsService.Stream, which carries a row of
+// kind "se.ecms.user.inbox.received" under the recipient's key when a
+// message is sent (document_uuid the message uuid, document_type
+// "core/inbox-message"), and "se.ecms.user.inbox.read", ".unread" and
+// ".hidden" under the reader's own key when its read state changes. Every
+// inbox row carries the message id in its meta under the key "id", so a
+// client can fetch the entry the row is about.
+//
+// Every method requires the `user` scope.
+service InboxService {
+  // Sends a message to a recipient. Sending the same uuid to the same
+  // recipient again stores nothing and answers the existing message.
+  rpc SendMessage(SendMessageRequest) returns (SendMessageResponse);
+
+  // Gets a message by id. Answers not_found unless the message is
+  // addressed to the caller, the caller's org or one of the caller's units.
+  rpc GetMessage(GetMessageRequest) returns (GetMessageResponse);
+
+  // Lists the messages addressed to the caller, the caller's org and the
+  // caller's units, newest first. Messages the caller hid are omitted.
+  rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse);
+
+  // Sets the caller's own read state for a message by id. Answers
+  // not_found as GetMessage does.
+  rpc SetReadState(SetReadStateRequest) returns (SetReadStateResponse);
+
+  // Hides a message by id for the caller and leaves it for every other
+  // reader. Answers not_found as GetMessage does.
+  rpc HideMessage(HideMessageRequest) returns (HideMessageResponse);
+}
+
+// InboxMessage is a message as the caller reads it.
+message InboxMessage {
+  // The recipient the message was addressed to: a user, unit or org uri. A
+  // unit or org message is one message shared by every member; is_read is
+  // the caller's own. A reader in two recipients of the same document has
+  // two entries, each with its own read state; a client that shows one
+  // collapses on the payload uuid.
+  string recipient = 1;
+  // Identifies the message: the handle of GetMessage, SetReadState and
+  // HideMessage, and the page key of ListMessages. Commit-ordered across all
+  // recipients.
+  int64 id = 2;
+  // RFC3339 timestamp for when the message was sent.
+  string created = 3;
+  // Who sent it: the sub of the sender's token.
+  string created_by = 4;
+  // Whether the caller has read the message.
+  bool is_read = 5;
+  // A core/inbox-message document; its uuid identifies the message.
+  newsdoc.Document payload = 6;
+}
+
+message SendMessageRequest {
+  // A user uri, or a unit (core://unit/<id>) or org (core://org/<id>) uri.
+  // A unit or org recipient needs the `doc_admin` scope and that the caller
+  // is a member of it.
+  string recipient = 1;
+  // A core/inbox-message document. Its uuid identifies the message per
+  // recipient: sending the same uuid to the same recipient again stores
+  // nothing and answers the existing message; the same uuid with a
+  // different payload is refused with already_exists.
+  newsdoc.Document payload = 2;
+}
+
+message SendMessageResponse {
+  // UUID of the message.
+  string uuid = 1;
+  // ID of the stored message, or of the one already stored.
+  int64 id = 2;
+}
+
+message GetMessageRequest {
+  // ID of the message, as listed or as carried in the feed row's meta.
+  // Answers not_found unless the message is addressed to the caller, the
+  // caller's org or one of the caller's units, and the caller has not hidden
+  // it.
+  int64 id = 1;
+}
+
+message GetMessageResponse {
+  InboxMessage message = 1;
+}
+
+message ListMessagesRequest {
+  // Lists messages before this id; zero lists from the newest. A page key
+  // taken from the previous page, nothing else.
+  int64 before_id = 1;
+  // Number of messages to return. Defaults to 10; a value over 100 is
+  // treated as 100.
+  int64 size = 2;
+}
+
+message ListMessagesResponse {
+  // Messages sorted by id, newest first.
+  repeated InboxMessage messages = 1;
+}
+
+message SetReadStateRequest {
+  // ID of the message; not_found as for GetMessage.
+  int64 id = 1;
+  // The caller's read state for the message.
+  bool is_read = 2;
+}
+
+message SetReadStateResponse {}
+
+message HideMessageRequest {
+  // ID of the message. Hiding a message the caller already hid changes
+  // nothing; not_found as for GetMessage.
+  int64 id = 1;
+}
+
+message HideMessageResponse {}

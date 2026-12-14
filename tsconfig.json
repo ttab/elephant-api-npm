@@ -1,20 +1,11 @@
 {
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "lib": [
-      "es2018",
-      "dom"
-    ],
-    "declaration": true,
-    "emitDeclarationOnly": true,
-    "esModuleInterop": true,
-    "allowImportingTsExtensions": true,
-    "outDir": "./dist/types",
-    "rootDir": "./src"
+    "noEmit": true,
+    "composite": false,
+    // src/ is protoc-gen-es output and is not written to our rules.
+    "noUnusedLocals": false,
+    "noUnusedParameters": false
   },
-  "include": [
-    "src/**/*.ts"
-  ],
-  "exclude": [
-    "node_modules"
-  ]
+  "include": ["src", "__tests__", "scripts/*.d.mts", "vitest.config.ts"]
 }
